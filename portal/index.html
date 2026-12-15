@@ -1,7 +1,116 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MacGuard parental approval</title><style>body{font:17px system-ui;max-width:480px;margin:32px auto;padding:20px;background:#f4f5f7;color:#18212d}main{background:white;padding:24px;border-radius:18px}input,select,button{font:inherit;padding:12px;box-sizing:border-box;width:100%;margin:8px 0}button{cursor:pointer}#approve{background:#176b47;color:white;border:0;border-radius:8px}p{overflow-wrap:anywhere}</style><main><h1>MacGuard</h1><p id="details"></p><p id="reason"></p><details><summary>Private device enrolment</summary><input id="device" placeholder="Device ID"><input id="phone" placeholder="Child phone, international digits"><input id="secret" type="password" placeholder="Device secret (base64)"><button id="save">Save on this browser</button></details><label>Approved time<select id="duration"><option>5</option><option>15</option><option selected>30</option><option>60</option><option>120</option></select></label><button id="approve">Approve and open WhatsApp</button><button id="decline">Decline and open WhatsApp</button><p id="result" role="status"></p></main><script>
-const $=id=>document.getElementById(id), q=new URLSearchParams(location.hash.slice(1)); const device=q.get('device')||'', nonce=q.get('nonce')||'', expires=Number(q.get('expires')), ref=q.get('ref')||'';
-$('device').value=device; $('details').textContent=device?device+' · request #'+ref+' · '+q.get('minutes')+' minutes':'Open a request link or enrol a device.'; $('reason').textContent=q.get('reason')||''; if(['5','15','30','60','120'].includes(q.get('minutes'))) $('duration').value=q.get('minutes');
-$('save').onclick=()=>{try{const d=$('device').value.trim(), phone=$('phone').value.trim(), secret=$('secret').value.trim();if(!d||d.includes('|')||!/^\d{8,15}$/.test(phone)||atob(secret).length!==32)throw Error('Check enrolment values');localStorage.setItem('mg:'+d,JSON.stringify({phone,secret}));$('secret').value='';$('result').textContent='Enrolled on this browser.'}catch(e){$('result').textContent=e.message}};
-async function reply(yes){try{const config=JSON.parse(localStorage.getItem('mg:'+device));if(!config)throw Error('Enrol this device first');if(!/^[0-9a-f-]{36}$/.test(nonce)||!Number.isSafeInteger(expires)||Date.now()/1000>expires||expires>Date.now()/1000+660)throw Error('Invalid or expired request');const minutes=Number($('duration').value);let msg='MacGuard #'+ref+': request declined.';if(yes){const key=await crypto.subtle.importKey('raw',Uint8Array.from(atob(config.secret),c=>c.charCodeAt(0)),{name:'HMAC',hash:'SHA-256'},false,['sign']);const mac=await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(['v1',device,nonce,expires,minutes].join('|')));const code=String(new DataView(mac).getUint32(0)%100000000).padStart(8,'0');msg='MacGuard #'+ref+': approved '+minutes+' minutes. Code: '+code+'. Redeem before request expires.'} $('result').textContent=msg;location.href='https://wa.me/'+config.phone+'?text='+encodeURIComponent(msg)}catch(e){$('result').textContent=e.message}}
-$('approve').onclick=()=>reply(true);$('decline').onclick=()=>reply(false);
-</script></html>
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>MacGuard · Family approvals</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101e2c;color:#f7fafc;font:17px/1.45 system-ui}
+main{max-width:480px;margin:auto;padding:24px 16px 64px}header{display:flex;justify-content:space-between;align-items:center;margin:10px 0 26px}
+small,summary{color:#9ce5d6}h1{font-size:29px;line-height:1.15;margin:10px 0}
+section,details{background:#1b3044;border:1px solid #344c61;border-radius:18px;padding:18px;margin:16px 0}
+input,select,button,a{font:inherit;width:100%;border-radius:10px;padding:13px;margin:7px 0 13px;border:1px solid #547087;background:#112232;color:white;min-height:48px}
+button,a,summary{cursor:pointer;font-weight:650}a,button.primary{background:#8aecd2;color:#0d302e;text-align:center;text-decoration:none;border:0}
+a{display:block}[hidden]{display:none!important}button:disabled{opacity:.45}p,h1{overflow-wrap:anywhere}#status{color:#ffdd94}#reason{white-space:pre-wrap}
+</style></head>
+<body><main><header><strong>MacGuard</strong><small>FAMILY · 0.5</small></header>
+<h1 id="title">Family approvals</h1><p id="reason"></p>
+<p id="status" role="status" aria-live="polite"></p>
+<label>Parent passphrase<input id="pass" type="password" autocomplete="off" placeholder="At least 10 characters"></label>
+<small>Choose a long passphrase when enrolling. Enter it again for each decision. Only encrypted details are saved here.</small>
+<section id="actions" hidden>
+<label>Allow extra minutes<select id="duration"><option>5</option><option>15</option><option>30</option><option>60</option><option>120</option></select></label>
+<button class="primary" id="approve">Approve</button><button id="decline">Decline</button>
+<small>Decisions prepare a draft. Press Send in WhatsApp. Declining cannot cancel an earlier code.</small></section>
+<p id="result"></p><a id="send" hidden rel="noreferrer">Open WhatsApp draft</a>
+<details id="setup"><summary>Private device enrolment</summary>
+<p>Use the ID and key shown in MacGuard settings. Enter the parent passphrase above, then save each child once per trusted browser. Saving again replaces that ID.</p>
+<label>Device ID<input id="device" maxlength="32" autocapitalize="none" spellcheck="false"></label>
+<label>Child WhatsApp number<input id="phone" type="tel" placeholder="International digits only"></label>
+<label>New device key<input id="secret" type="password" autocomplete="off"></label>
+</details>
+<button id="save">Save enrolment</button><button id="forget">Forget this device</button>
+<p><small>Upgrading from 0.4? Retire the pilot and clear old site data before enrolling. Use the same Safari browser for requests.</small></p>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), enc=new TextEncoder(), bytes=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0)), b64=b=>btoa(String.fromCharCode(...new Uint8Array(b)));
+const q=new URLSearchParams(location.hash.slice(1)), device=q.get('device'), nonce=q.get('nonce'), ref=q.get('ref'), expiry=Number(q.get('expires')), minutes=q.get('minutes');
+const validID=d=>/^[a-zA-Z0-9_-]{1,32}$/.test(d||''), validPhone=p=>/^[1-9][0-9]{7,14}$/.test(p);
+const valid=q.get('v')==='2'&&validID(device)&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(nonce||'')&&/^\d{4}$/.test(ref||'')&&['5','15','30','60','120'].includes(minutes)&&Number.isSafeInteger(expiry)&&expiry<=Date.now()/1000+660&&new Set(q.keys()).size===[...q.keys()].length;
+const live=()=>valid&&Date.now()/1000<expiry;
+const statusText=s=>$('status').textContent=s;
+function clearDraft(){$('send').hidden=true;$('send').removeAttribute('href');$('result').textContent=''}
+function check(){
+ if(!live()){
+  clearDraft();$('actions').hidden=true;
+  statusText(valid?'Request expired. Ask for a new link.':location.hash?'Invalid or old request. Ask for a new 0.5 link.':'Enrol a device or open a request from WhatsApp.');
+ }
+}
+$('device').value=validID(device)?device:'';
+if(valid){
+ $('title').textContent=device+' · '+minutes+' minutes';
+ $('reason').textContent='#'+ref+' · '+(q.get('reason')||'').slice(0,240);
+ $('duration').value=minutes;$('actions').hidden=false;
+ statusText('Expires '+new Date(expiry*1000).toLocaleTimeString()+'. Check the sender and reference.');
+}
+try{$('setup').open=!valid||!localStorage.getItem('mg5:'+device)}catch{statusText('Browser storage unavailable.')}
+check();setInterval(checkExpiry,1000);
+function checkExpiry(){if(valid&&!live()&&!$('actions').hidden)check()}
+window.addEventListener('hashchange',()=>location.reload());
+window.addEventListener('pageshow',checkExpiry);
+window.addEventListener('pagehide',()=>{clearDraft();$('pass').value='';$('secret').value=''});
+$('duration').onchange=clearDraft;
+async function derive(pass,salt){
+ const base=await crypto.subtle.importKey('raw',enc.encode(pass),'PBKDF2',false,['deriveKey']);
+ return crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt,iterations:600000},base,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+}
+async function code(secret,d,n,e,m){
+ const key=await crypto.subtle.importKey('raw',bytes(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+ const mac=await crypto.subtle.sign('HMAC',key,enc.encode(['v2',d,n,e,m].join('|')));
+ return String(new DataView(mac).getUint32(0)%100000000).padStart(8,'0');
+}
+let busy=false;
+async function run(action){
+ if(busy)return;
+ busy=true;clearDraft();
+ for(const id of ['save','approve','decline','duration','forget'])$(id).disabled=true;
+ try{
+  const pass=$('pass').value;
+  if(pass.length<10)throw Error('Enter your parent passphrase of at least 10 characters.');
+  if(action==='save'){
+   const d=$('device').value.trim(),phone=$('phone').value.trim(),secret=$('secret').value.trim();
+   if(!validID(d)||!validPhone(phone)||!(/^[A-Za-z0-9+/]{43}=?$/.test(secret))||bytes(secret).length!==32)throw Error('Check the ID, international number and 32-byte key.');
+   if(valid&&d!==device)throw Error('Enrol the device shown in this request.');
+   const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
+   const data=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(d)},await derive(pass,salt),enc.encode(JSON.stringify({phone,secret})));
+   localStorage.setItem('mg5:'+d,JSON.stringify([b64(salt),b64(iv),b64(data)]));
+   localStorage.removeItem('mg:'+d);
+   $('phone').value='';$('secret').value='';$('setup').open=false;
+   statusText('Saved '+d+'. Enter your passphrase again to reply.');return;
+  }
+  if(!live())return check();
+  const saved=localStorage.getItem('mg5:'+device);
+  if(!saved)throw Error('Enrol this device first.');
+  const [salt,iv,data]=JSON.parse(saved).map(bytes);
+  const raw=await crypto.subtle.decrypt({name:'AES-GCM',iv,additionalData:enc.encode(device)},await derive(pass,salt),data);
+  const {phone,secret}=JSON.parse(new TextDecoder().decode(raw));
+  if(!validPhone(phone))throw Error('Check enrolment.');
+  const m=$('duration').value;
+  const msg='MacGuard #'+ref+(action==='approve'?' · '+m+' minutes approved. Code: '+await code(secret,device,nonce,expiry,m):' · Request declined.');
+  if(!live())return check();
+  $('send').href='https://wa.me/'+phone+'?text='+encodeURIComponent(msg);
+  $('result').textContent=msg;$('send').hidden=false;
+  statusText('Draft for '+device+' · ending '+phone.slice(-4)+'. Check the recipient before sending.');
+ }catch(e){statusText(e.name==='Error'?e.message:'Check your passphrase, browser storage and enrolment.')}
+ finally{busy=false;$('pass').value='';for(const id of ['save','approve','decline','duration','forget'])$(id).disabled=false}
+}
+for(const action of ['save','approve','decline'])$(action).onclick=()=>run(action);
+$('send').onclick=e=>{if(!live()){e.preventDefault();check()}};
+$('forget').onclick=()=>{
+ const d=$('device').value.trim();
+ if(validID(d)&&confirm('Remove '+d+' from this browser?')){
+  localStorage.removeItem('mg5:'+d);localStorage.removeItem('mg:'+d);clearDraft();statusText('Removed '+d+'.');
+ }
+};
+</script></body></html>
